@@ -1,0 +1,19 @@
+# Copy to ~/.config/relayer/config.toml (or place beside relayer.py as config.toml)
+
+# JSON registry — sole state for the TUI.
+registry_path = "~/.local/state/relayer/registry.json"
+
+# Passive discovery (fallback) scans this loopback port range for SSH banners.
+# Registered entries always appear (LIVE if listening, DEAD if not).
+port_min = 2200
+port_max = 2999
+exclude_ports = []
+
+ssh_binary = "ssh"
+ssh_extra_args = []
+
+# Optional static hostnames for passive-only ports.
+# [labels]
+# "2222" = "laptop"
+
+require_ssh_banner = true
