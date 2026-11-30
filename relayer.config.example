@@ -2,7 +2,10 @@
 # Relay SSH target for relayer_client.sh
 # enabled: yes starts the tunnel; no makes start and run exit without connecting
 enabled=yes
+# SSH login on the relay.
 user=jonathan
+# Local account. If the client is started as root, it switches to this user.
+client_user=jonathan
 hostname=rezenge
 # Base port; actual tunnel_port = base + random[0, 3000]
 tunnel_port=2222

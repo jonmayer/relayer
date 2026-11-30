@@ -13,18 +13,22 @@ From a machine that already has the tool set (e.g. rezenge):
 ~/relayer/relayer_install.sh user@remote-host
 ~/relayer/relayer_install.sh --identity ~/.ssh/id_ed25519 user@remote-host
 ~/relayer/relayer_install.sh --no-identity user@remote-host   # tools only
+~/relayer/relayer_install.sh --enable user@remote-host        # also enable the user service
 ```
 
-Overwrites an existing `~/relayer` / `~/bin/relayer` install. Keeps a live `~/.config/relayer/relayer.config` if present.
+Checks out the `private` branch of `https://github.com/jonmayer/relayer.git` into `~/relayer`. A later run fetches that branch and resets the checkout to it. Keeps a live `~/.config/relayer/relayer.config` if present.
 
 Installs **both** ends of the tool set under the remote `$HOME`:
 
 | Destination | Contents |
 |-------------|----------|
-| `~/relayer/` | `relayer.py`, `remote_notify.py`, `relayer_client.sh`, `VERSION`, README, examples, unit |
+| `~/relayer/` | git checkout of `private` (clone on first install, update after that) |
 | `~/bin/relayer` | TUI launcher |
 | `~/.config/relayer/` | config examples (does not overwrite an existing `relayer.config`) |
 | `~/.ssh/authorized_keys` | appends the installer host’s **public** key only |
+| `~/.config/systemd/user/` | `relayer-client.service`, only when `--enable` is passed |
+
+Without `--enable`, the installer does not start `relayer_client.sh`.
 
 **Default SSH identity:** `~/.ssh/id_ed25519` if present, else `~/.ssh/id_rsa`.  
 On rezenge that is **`/home/jonathan/.ssh/id_ed25519`**. The install appends the matching **`.pub`** to the remote `authorized_keys` (so the relay can connect back through the tunnel). It does **not** copy the private key.
@@ -88,10 +92,13 @@ Config (`~/.config/relayer/relayer.config`):
 
 ```
 user=jonathan
+client_user=jonathan
 hostname=rezenge
 tunnel_port=2222
 enabled=yes
 ```
+
+`user` is the SSH login on the relay. `client_user` is the local account; root switches to it.
 
 With base `2222`, actual ports fall in **2222–5222**.
 

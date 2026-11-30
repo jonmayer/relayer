@@ -49,6 +49,97 @@ def read_version() -> str:
 VERSION = read_version()
 
 DEFAULT_REGISTRY = Path.home() / ".local" / "state" / "relayer" / "registry.json"
+
+
+def user_home(username: str) -> Path:
+    """Home directory of a local account, from the password database."""
+    import pwd
+
+    try:
+        return Path(pwd.getpwnam(username).pw_dir)
+    except KeyError:
+        raise SystemExit(f"config user {username} does not exist")
+
+
+def expand_config_path(value: str | Path, username: str = "") -> Path:
+    """Expand ``~`` to ``username``'s home when a local user is configured.
+
+    ``~other`` still names that other account. An empty username keeps the
+    process home (``Path.expanduser``).
+    """
+    text = str(value)
+    if username and (text == "~" or text.startswith("~/")):
+        home = user_home(username)
+        if text == "~":
+            return home
+        return home / text[2:]
+    return Path(text).expanduser()
+
+
+def read_local_user(config_dir: Path) -> str:
+    """``client_user`` from relayer.config in ``config_dir``, or empty."""
+    path = config_dir / "relayer.config"
+    if not path.is_file():
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    found = ""
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key == "client_user":
+            found = value
+    return found
+
+
+def configured_local_user(*hint_dirs: Path) -> str:
+    """Local account from config.toml ``client_user`` or relayer.config ``client_user=``."""
+    dirs: list[Path] = list(hint_dirs)
+    dirs.append(Path.home() / ".config" / "relayer")
+    dirs.append(_ROOT)
+    seen: set[Path] = set()
+    for directory in dirs:
+        try:
+            directory = directory.resolve()
+        except OSError:
+            continue
+        if directory in seen:
+            continue
+        seen.add(directory)
+        user = read_local_user(directory)
+        if user:
+            return user
+        for name in ("config.toml", "config.json"):
+            path = directory / name
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+                if path.suffix == ".json":
+                    data = json.loads(text)
+                else:
+                    import tomllib
+
+                    data = tomllib.loads(text)
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and data.get("client_user"):
+                return str(data["client_user"]).strip()
+    return ""
+
+
+def default_registry_path(username: str = "") -> Path:
+    """Registry under the configured user's home, or the process home."""
+    home = user_home(username) if username else Path.home()
+    return home / ".local" / "state" / "relayer" / "registry.json"
 # Drop a registry entry whose last heartbeat is older than this.
 HEARTBEAT_TTL_SECONDS = 7 * 24 * 60 * 60
 # How often a connected client refreshes last_seen.
@@ -388,7 +479,11 @@ def main() -> int:
     unreg.add_argument("--tunnel-port", type=int, required=True)
 
     args = p.parse_args()
-    path = args.registry.expanduser()
+    username = configured_local_user()
+    if args.registry == DEFAULT_REGISTRY and username:
+        path = default_registry_path(username)
+    else:
+        path = expand_config_path(args.registry, username)
 
     if args.command in {"hold", "register"}:
         hostname = args.hostname or socket.gethostname()

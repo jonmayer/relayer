@@ -10,8 +10,11 @@
 #   status    report whether the supervisor is running
 #   run       supervise in the foreground
 #
-# user, hostname, tunnel_port, and enabled come from ~/.config/relayer/relayer.config.
-# Arguments override the host and port. enabled=no makes start and run exit.
+# user, client_user, hostname, tunnel_port, and enabled come from
+# ~/.config/relayer/relayer.config. user is the SSH login on the relay.
+# client_user is the local account. Arguments override the host and port.
+# enabled=no makes start and run exit. If started as root, the process
+# switches to client_user before doing anything else.
 # LOCAL_PORT defaults to 22.
 #
 # status exits as an LSB init script:
@@ -28,7 +31,8 @@ set -euo pipefail
 
 usage() {
   echo "Usage: relayer_client.sh {start|stop|status|run} [[user@]host [tunnel_port]]" >&2
-  echo "  user, hostname, tunnel_port, and enabled are read from ~/.config/relayer/relayer.config" >&2
+  echo "  user, client_user, hostname, tunnel_port, and enabled are read from" >&2
+  echo "  ~/.config/relayer/relayer.config; user is the relay SSH login" >&2
   echo "  host and port arguments override the file; enabled=no skips start and run" >&2
 }
 
@@ -70,6 +74,7 @@ RECONNECT_WAIT=27
 
 # shellcheck disable=SC2034
 CFG_USER=""
+CFG_CLIENT_USER=""
 CFG_HOSTNAME=""
 CFG_TUNNEL_PORT=""
 CFG_ENABLED=""
@@ -98,6 +103,7 @@ load_config() {
     fi
     case "$key" in
       user) CFG_USER="$value" ;;
+      client_user) CFG_CLIENT_USER="$value" ;;
       hostname) CFG_HOSTNAME="$value" ;;
       tunnel_port) CFG_TUNNEL_PORT="$value" ;;
       enabled) CFG_ENABLED="$value" ;;
@@ -112,6 +118,28 @@ load_config() {
 load_config
 
 RELAY_USER="$CFG_USER"
+
+# Root must not keep the tunnel, the ssh key, or the pid file. Become
+# client_user and re-exec so HOME and ssh use that account.
+if [[ "$(id -u)" -eq 0 ]]; then
+  if [[ -z "$CFG_CLIENT_USER" || "$CFG_CLIENT_USER" == "root" ]]; then
+    echo "refusing to run as root; set client_user= in ${CONFIG_FILE} to a non-root account" >&2
+    exit 1
+  fi
+  if ! id "$CFG_CLIENT_USER" >/dev/null 2>&1; then
+    echo "client_user ${CFG_CLIENT_USER} does not exist" >&2
+    exit 1
+  fi
+  if ! command -v runuser >/dev/null 2>&1; then
+    echo "runuser not found; cannot drop privileges to ${CFG_CLIENT_USER}" >&2
+    exit 1
+  fi
+  exec runuser -u "$CFG_CLIENT_USER" -- env \
+    -u XDG_RUNTIME_DIR \
+    -u DBUS_SESSION_BUS_ADDRESS \
+    -u SSH_AUTH_SOCK \
+    "$0" "$COMMAND" "$@"
+fi
 RELAY_HOSTNAME="$CFG_HOSTNAME"
 TUNNEL_PORT="$CFG_TUNNEL_PORT"
 

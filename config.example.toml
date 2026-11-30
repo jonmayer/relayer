@@ -1,6 +1,8 @@
 # Copy to ~/.config/relayer/config.toml (or place beside relayer.py as config.toml)
 
 # JSON registry — sole state for the TUI.
+# ~ is the home of client_user (relayer.config, or client_user below),
+# not the home of whoever started the process.
 registry_path = "~/.local/state/relayer/registry.json"
 
 # Passive discovery (fallback) scans this loopback port range for SSH banners.

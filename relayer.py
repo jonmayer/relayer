@@ -56,6 +56,7 @@ REQUIRED_FIELDS = ("hostname", "remote_user", "ip_address", "tunnel_port")
 
 @dataclass
 class Config:
+    client_user: str = ""
     registry_path: Path = field(default_factory=lambda: DEFAULT_REGISTRY)
     port_min: int = DEFAULT_PORT_MIN
     port_max: int = DEFAULT_PORT_MAX
@@ -128,8 +129,17 @@ def load_config(path: Path | None = None) -> Config:
         data = _read_config_file(candidate)
         if not data:
             continue
+        import remote_notify
+
+        cfg.client_user = str(data.get("client_user") or "").strip()
+        if not cfg.client_user:
+            cfg.client_user = remote_notify.configured_local_user(candidate.parent)
         if "registry_path" in data:
-            cfg.registry_path = Path(str(data["registry_path"])).expanduser()
+            cfg.registry_path = remote_notify.expand_config_path(
+                str(data["registry_path"]), cfg.client_user
+            )
+        elif cfg.client_user:
+            cfg.registry_path = remote_notify.default_registry_path(cfg.client_user)
         cfg.port_min = int(data.get("port_min", cfg.port_min))
         cfg.port_max = int(data.get("port_max", cfg.port_max))
         cfg.exclude_ports = [int(p) for p in data.get("exclude_ports", cfg.exclude_ports)]
@@ -139,6 +149,12 @@ def load_config(path: Path | None = None) -> Config:
         cfg.labels = {str(k): str(v) for k, v in labels.items()}
         cfg.require_ssh_banner = bool(data.get("require_ssh_banner", cfg.require_ssh_banner))
         break
+    if not cfg.client_user:
+        import remote_notify
+
+        cfg.client_user = remote_notify.configured_local_user()
+        if cfg.client_user:
+            cfg.registry_path = remote_notify.default_registry_path(cfg.client_user)
     return cfg
 
 
@@ -762,7 +778,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> Config:
     if args.registry:
-        cfg.registry_path = args.registry.expanduser()
+        import remote_notify
+
+        cfg.registry_path = remote_notify.expand_config_path(args.registry, cfg.client_user)
     if args.port_min is not None:
         cfg.port_min = args.port_min
     if args.port_max is not None:
