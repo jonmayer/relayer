@@ -2,7 +2,34 @@
 
 Curses TUI on **rezenge** to pick a reverse-SSH tunnel and connect.
 
+**Version:** `0.1.0` (single source: `/home/jonathan/relayer/VERSION`)  
 **Path:** `/home/jonathan/relayer`
+
+## Install onto another host
+
+From a machine that already has the tool set (e.g. rezenge):
+
+```bash
+~/relayer/relayer_install.sh user@remote-host
+~/relayer/relayer_install.sh --identity ~/.ssh/id_ed25519 user@remote-host
+~/relayer/relayer_install.sh --no-identity user@remote-host   # tools only
+```
+
+Overwrites an existing `~/relayer` / `~/bin/relayer` install. Keeps a live `~/.config/relayer/relayer.config` if present.
+
+Installs **both** ends of the tool set under the remote `$HOME`:
+
+| Destination | Contents |
+|-------------|----------|
+| `~/relayer/` | `relayer.py`, `remote_notify.py`, `relayer_client.sh`, `VERSION`, README, examples, unit |
+| `~/bin/relayer` | TUI launcher |
+| `~/.config/relayer/` | config examples (does not overwrite an existing `relayer.config`) |
+| `~/.ssh/authorized_keys` | appends the installer host’s **public** key only |
+
+**Default SSH identity:** `~/.ssh/id_ed25519` if present, else `~/.ssh/id_rsa`.  
+On rezenge that is **`/home/jonathan/.ssh/id_ed25519`**. The install appends the matching **`.pub`** to the remote `authorized_keys` (so the relay can connect back through the tunnel). It does **not** copy the private key.
+
+Requires working SSH to the target (`BatchMode`). Random tunnel port offset (`base + [0,3000]`) is already in `relayer_client.sh`.
 
 ## Login (relay host)
 
@@ -32,62 +59,58 @@ Sole source of truth:
 
 `/home/jonathan/.local/state/relayer/registry.json`
 
-```json
-{
-  "version": 1,
-  "tunnels": {
-    "2222": {
-      "hostname": "laptop",
-      "remote_user": "jonathan",
-      "ip_address": "192.168.1.10",
-      "tunnel_port": 2222,
-      "registered_at": 1730000000.0
-    }
-  }
-}
-```
-
 Required fields: `hostname`, `remote_user`, `ip_address`, `tunnel_port`.
 
-No HTTP API. No heartbeats / TTL. Liveness = **is the port listening right now?**
+Liveness = **entry present and port listening**. A connected client refreshes `last_seen` every minute; an entry with no heartbeat for a week is removed.
 
-## How a remote notifies (practical path)
+## Remote client (one SSH session)
 
-Run `remote_notify.py` **on the relay** so it can lock and update the local JSON. From the remote machine, SSH in after opening `-R`:
+`relayer_client.sh` opens a **single** SSH to the relay with `-R` and runs `remote_notify.py hold` as the remote command in that same session:
 
-```bash
-# 1) Reverse-forward your sshd onto rezenge (example port 2222)
-ssh -fN -R 2222:localhost:22 jonathan@rezenge
+1. Pick `tunnel_port = configured base + random integer in [0, 3000]` (fresh on every connect/reconnect)
+2. Reverse-forward: `-R <tunnel_port>:127.0.0.1:<local_sshd>` (default local 22)
+3. On the relay, `hold` **registers** that port in the JSON registry
+4. `hold` prints `relayer_version=0.1.0` (client logs `relayer 0.1.0 connected: …`), then **blocks** until hangup
+5. On hangup / exit, `hold` **unregisters** automatically
+6. Client supervisor waits 27s and reconnects with a **new** random port (`ServerAlive*` kills dead sessions)
 
-# 2) Register on the relay (lock → update → unlock the JSON file)
-ssh jonathan@rezenge python3 ~/relayer/remote_notify.py register \
-  --hostname "$(hostname)" \
-  --remote-user "$USER" \
-  --ip-address "$(hostname -I 2>/dev/null | awk '{print $1}')" \
-  --tunnel-port 2222
-```
-
-Optional cleanup when tearing down:
+Config `tunnel_port` (or the CLI port argument) is the **base**, not the exact listen port.
 
 ```bash
-ssh jonathan@rezenge python3 ~/relayer/remote_notify.py unregister \
-  --tunnel-port 2222
+# On the remote machine (or via systemd: relayer-client.service)
+~/relayer/relayer_client.sh start                  # uses ~/.config/relayer/relayer.config
+~/relayer/relayer_client.sh start jonathan@rezenge 2222
+~/relayer/relayer_client.sh status
+~/relayer/relayer_client.sh stop
 ```
 
-If you leave an entry after the tunnel dies, it shows as **DEAD** until you unregister (or the port comes back → **LIVE** again).
+Config (`~/.config/relayer/relayer.config`):
 
-Same-host (already on rezenge):
+```
+user=jonathan
+hostname=rezenge
+tunnel_port=2222
+enabled=yes
+```
+
+With base `2222`, actual ports fall in **2222–5222**.
+
+Equivalent manual one-liner (fixed port; the client script randomizes for you):
 
 ```bash
-python3 ~/relayer/remote_notify.py register \
-  --hostname laptop --remote-user jonathan \
-  --ip-address 192.168.1.10 --tunnel-port 2222
+PORT=$((2222 + RANDOM % 3001))
+ssh -o ExitOnForwardFailure=yes \
+  -R "${PORT}:127.0.0.1:22" jonathan@rezenge \
+  python3 "\$HOME/relayer/remote_notify.py" hold \
+    --hostname "$(hostname)" \
+    --remote-user "$USER" \
+    --ip-address "$(hostname -I 2>/dev/null | awk '{print $1}')" \
+    --tunnel-port "$PORT"
 ```
 
-`remote_notify.py` uses `fcntl` exclusive lock + atomic rewrite of the registry.
+One-shot register/unregister (no hold) still exist for debugging:
 
-## Removed / not used
-
-- Background HTTP API (`serve`, port 7700, `/register`, `/heartbeat`)
-- Heartbeat interval, miss count, TTL
-- LocalForward-to-API notify path
+```bash
+ssh jonathan@rezenge python3 \$HOME/relayer/remote_notify.py register ...
+ssh jonathan@rezenge python3 \$HOME/relayer/remote_notify.py unregister --tunnel-port 2222
+```

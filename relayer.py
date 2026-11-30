@@ -14,6 +14,7 @@ Connect: ``ssh -p <tunnel_port> <remote_user>@127.0.0.1``
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -25,6 +26,19 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+_ROOT = Path(__file__).resolve().parent
+
+
+def read_version() -> str:
+    """Single tool-set version from VERSION (shared with remote_notify / client)."""
+    try:
+        return (_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "0.0.0"
+
+
+VERSION = read_version()
 
 DEFAULT_PORT_MIN = 2200
 DEFAULT_PORT_MAX = 2999
@@ -281,7 +295,16 @@ def discover_tunnels(cfg: Config) -> list[Tunnel]:
     listening_ports = {p for _, p in listeners}
     tunnels: dict[int, Tunnel] = {}
 
-    for reg in read_registry(cfg.registry_path):
+    registrations = read_registry(cfg.registry_path)
+    try:
+        import remote_notify
+
+        remote_notify.prune_stale(cfg.registry_path)
+        registrations = read_registry(cfg.registry_path)
+    except (OSError, ImportError):
+        pass
+
+    for reg in registrations:
         listening = reg.tunnel_port in listening_ports or port_is_listening(
             reg.tunnel_port, listeners
         )
@@ -342,6 +365,46 @@ def build_ssh_command(cfg: Config, tunnel: Tunnel) -> list[str]:
     ]
 
 
+def _attach_controlling_tty() -> None:
+    """Put the controlling terminal on stdin, stdout, and stderr.
+
+    curses nodelay() sets O_NONBLOCK on stdin and endwin() does not clear it.
+    exec'd ssh inherits those fds, so they must be the tty and blocking or the
+    session has no normal terminal.
+    """
+    try:
+        tty_fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        tty_fd = -1
+    if tty_fd >= 0:
+        for target in (0, 1, 2):
+            if tty_fd != target:
+                try:
+                    os.dup2(tty_fd, target)
+                except OSError:
+                    pass
+        if tty_fd > 2:
+            os.close(tty_fd)
+    for fd in (0, 1, 2):
+        try:
+            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        except OSError:
+            continue
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags & ~os.O_NONBLOCK)
+    try:
+        import termios
+    except ImportError:
+        return
+    try:
+        attrs = termios.tcgetattr(0)
+        attrs[3] |= termios.ECHO | termios.ICANON | termios.ISIG | termios.IEXTEN
+        attrs[6][termios.VMIN] = 1
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(0, termios.TCSANOW, attrs)
+    except (OSError, termios.error):
+        pass
+
+
 def connect_tunnel(cfg: Config, tunnel: Tunnel) -> int:
     try:
         cmd = build_ssh_command(cfg, tunnel)
@@ -356,6 +419,9 @@ def connect_tunnel(cfg: Config, tunnel: Tunnel) -> int:
     )
     if tunnel.banner:
         print(f"  banner: {tunnel.banner}", flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    _attach_controlling_tty()
     try:
         os.execvp(cmd[0], cmd)
     except OSError as exc:
@@ -441,7 +507,7 @@ def _curses_ui(stdscr: Any, cfg: Config) -> Tunnel | None:
         height, width = stdscr.getmaxyx()
         stdscr.erase()
 
-        title = " relayer — reverse SSH "
+        title = f" relayer {VERSION} — reverse SSH "
         try:
             stdscr.attron(curses.color_pair(3) | curses.A_BOLD)
             stdscr.addnstr(0, 0, title.ljust(max(0, width - 1)), max(0, width - 1))
@@ -570,7 +636,7 @@ def _simple_menu_loop(cfg: Config) -> int:
 
     while True:
         tunnels = discover_tunnels(cfg)
-        print("\nrelayer — reverse SSH tunnels (simple menu)")
+        print(f"\nrelayer {VERSION} — reverse SSH tunnels (simple menu)")
         print(f"registry  {cfg.registry_path}")
         if not tunnels:
             print("  (no tunnels)")
@@ -664,6 +730,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="relayer",
         description="Curses TUI for reverse-SSH tunnels (JSON registry).",
+    )
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"relayer {VERSION}",
     )
     p.add_argument("-c", "--config", type=Path, help="Path to config.toml / config.json")
     p.add_argument(

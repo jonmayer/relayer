@@ -1,0 +1,15 @@
+[Unit]
+Description=Relayer reverse SSH client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/relayer/relayer_client.sh run
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
