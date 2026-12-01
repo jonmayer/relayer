@@ -17,6 +17,7 @@ import argparse
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -376,6 +377,10 @@ def build_ssh_command(cfg: Config, tunnel: Tunnel) -> list[str]:
         cfg.ssh_binary,
         "-p",
         str(tunnel.tunnel_port),
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
         *cfg.ssh_extra_args,
         f"{tunnel.remote_user}@127.0.0.1",
     ]
@@ -427,7 +432,6 @@ def connect_tunnel(cfg: Config, tunnel: Tunnel) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print(f"Connecting: {' '.join(cmd)}", flush=True)
     print(
         f"  {tunnel.display_name()}  user={tunnel.remote_user}  "
         f"ip={tunnel.ip_address or '-'}",
@@ -438,6 +442,12 @@ def connect_tunnel(cfg: Config, tunnel: Tunnel) -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     _attach_controlling_tty()
+    command = shlex.join(cmd)
+    try:
+        with open("/dev/tty", "w", encoding="utf-8") as tty:
+            print(command, file=tty, flush=True)
+    except OSError:
+        print(command, flush=True)
     try:
         os.execvp(cmd[0], cmd)
     except OSError as exc:
